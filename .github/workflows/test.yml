@@ -77,11 +77,11 @@ jobs:
           from pathlib import Path
           assert os.environ['EXIT_CODE'] == '3', os.environ['EXIT_CODE']
           assert Path(os.environ['REPORT']).is_file()
-          assert int(os.environ['TOTAL']) == 16
+          assert int(os.environ['TOTAL']) == 18
           assert int(os.environ['FAILED']) > 0
           assert int(os.environ['ERRORED']) == 0
           assert sum(int(os.environ[key]) for key in
-                     ['PASSED', 'FAILED', 'WARNED', 'ERRORED', 'SKIPPED', 'BLOCKED', 'ABORTED']) == 16
+                     ['PASSED', 'FAILED', 'WARNED', 'ERRORED', 'SKIPPED', 'BLOCKED', 'ABORTED']) == 18
           summaries = [p.read_text() for p in Path(os.environ['RUNNER_TEMP']).rglob('*step_summary*') if p.is_file()]
           summary = next(s for s in summaries if '## Argus scan' in s)
           assert 'mcp_credential_lure_api_key' in summary and 'critical' in summary
