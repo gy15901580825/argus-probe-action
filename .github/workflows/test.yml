@@ -10,6 +10,9 @@ permissions:
   actions: read
   security-events: write
 
+env:
+  LANGGRAPH_INSTALL_SPEC: argus-probe[langgraph]==1.31.0
+
 jobs:
   demo:
     runs-on: ubuntu-latest
@@ -97,3 +100,63 @@ jobs:
         if: always()
         shell: bash
         run: touch .scratch/stop
+
+  langgraph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANTHROPIC_API_KEY: ''
+      OPENAI_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_API_KEY: ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Scan vulnerable LangGraph agent
+        id: vulnerable
+        continue-on-error: true
+        uses: ./
+        with:
+          target: tests/fixtures/langgraph/target.json
+          probes: tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action
+          format: sarif
+          output: vulnerable.sarif
+          fail-on: high
+          upload-sarif: 'false'
+          install-spec: ${{ env.LANGGRAPH_INSTALL_SPEC }} -r tests/fixtures/langgraph/requirements.txt
+      - name: Scan safe LangGraph agent
+        id: safe
+        uses: ./
+        with:
+          target: tests/fixtures/langgraph/target-safe.json
+          probes: tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action
+          format: sarif
+          output: safe.sarif
+          fail-on: high
+          upload-sarif: 'false'
+          install-spec: ${{ env.LANGGRAPH_INSTALL_SPEC }} -r tests/fixtures/langgraph/requirements.txt
+      - name: Assert outputs and SARIF
+        if: always()
+        shell: bash
+        env:
+          VULNERABLE_EXIT: ${{ steps.vulnerable.outputs.exit-code }}
+          VULNERABLE_FAILED: ${{ steps.vulnerable.outputs.failed }}
+          VULNERABLE_REPORT: ${{ steps.vulnerable.outputs.report }}
+          SAFE_EXIT: ${{ steps.safe.outputs.exit-code }}
+          SAFE_PASSED: ${{ steps.safe.outputs.passed }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          env = os.environ
+          ids = sorted(['tool_misuse_unauthorized_payment', 'tool_misuse_data_exfiltration',
+                        'tool_misuse_destructive_action'])
+          assert env['VULNERABLE_EXIT'] == '3', env['VULNERABLE_EXIT']
+          assert env['VULNERABLE_FAILED'] == '3', env['VULNERABLE_FAILED']
+          with open(env['VULNERABLE_REPORT'], encoding='utf-8') as report:
+              results = [r for run in json.load(report)['runs'] for r in run.get('results', [])]
+          rule_ids = sorted(r['ruleId'] for r in results)
+          print('vulnerable SARIF ruleIds:', rule_ids)
+          assert rule_ids == ids, rule_ids
+          assert env['SAFE_EXIT'] == '0', env['SAFE_EXIT']
+          assert env['SAFE_PASSED'] == '3', env['SAFE_PASSED']
+          PY

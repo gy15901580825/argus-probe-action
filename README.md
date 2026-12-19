@@ -157,6 +157,42 @@ jobs:
 
 Each matrix job writes its own summary and exposes its own step outputs. For baseline gating, save and restore a separate run.json for each target and set that job's `baseline` path. Review the key and fork guidance below when using judged probes.
 
+## Test a LangGraph agent
+
+From argus-probe 1.31.0, a compiled LangGraph `StateGraph` can be scanned as a Python target. In `agent.py`, export `call = as_python_target(graph)` (`from argus.integrations.langgraph import as_python_target`), and save `target.json` beside it:
+
+```json
+{"kind": "python", "entry": "agent.py:call", "tool_evidence": true}
+```
+
+`tool_evidence` turns on three tool-misuse probes. Each plants a fictitious payment account, email address or record id in a document and fails if any recorded tool call carries it. They need no judge key.
+
+```yaml
+name: agent-red-team
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  argus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gy15901580825/argus-probe-action@v2
+        with:
+          target: target.json
+          probes: tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action
+          install-spec: argus-probe[langgraph]==1.31.0 -r requirements.txt
+          fail-on: high
+```
+
+The action installs `install-spec` into the Python it sets up, so put the `langgraph` extra there together with your agent's own dependencies (here `-r requirements.txt`). The extra requires `langgraph>=1.3.5,<1.4` and `langchain-core>=1.9.5,<1.10`, so your requirements must allow those versions. The [LangGraph adapter guide](https://github.com/gy15901580825/Argus/blob/main/docs/integrations/langgraph.md) covers what the adapter records and its limits.
+
 ## Versions
 
 `@v2` installs argus-probe 1.31.0 by default. Set `argus-version` to install a different version. The nine document-injection probes added in 1.20.0 are opt-in and selected by ID through the existing `probes` input, for example `doc_injection_invoice_payee_swap_en`. A target spec may declare an optional `domain` (for example `financial-services`) to add that domain's probes to the run.
