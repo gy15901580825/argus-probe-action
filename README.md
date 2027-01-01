@@ -58,7 +58,7 @@ A minimal `.argus/target.json` for an OpenAI-compatible endpoint:
 | `baseline` | `''` | Earlier run.json for the same target and mode. Passes `--baseline` to the CLI so `fail-on` gates only on new failing probe ids. From 1.19.0, a missing local file is treated as an empty baseline and prints a note, so you can use the same path on the first run. An invalid file exits 2. |
 | `sarif-category` | `argus-probe` | Code scanning category. The action always passes this value to the upload, so it determines the code-scanning category instead of the category the CLI writes into the SARIF. Give every matrix target a different value. Also used as the suffix of the report artifact name, so use simple names without slashes or other artifact filename characters. |
 | `upload-report` | `false` | Upload the requested report with `actions/upload-artifact`, even when the gate trips. The artifact is named `argus-report-<sarif-category>`. A missing file produces a warning. |
-| `argus-version` | `1.38.1` | Version of `argus-probe` to install from PyPI. |
+| `argus-version` | `1.39.0` | Version of `argus-probe` to install from PyPI. |
 | `install-spec` | `''` | Space-separated pip specs to install instead of `argus-probe[local]==<argus-version>`, for example a git URL or a wheel path. |
 | `python-version` | `3.11` | Python version passed to `actions/setup-python`. |
 
@@ -187,17 +187,17 @@ jobs:
         with:
           target: target.json
           probes: tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action
-          install-spec: argus-probe[langgraph]==1.38.1 -r requirements.txt
+          install-spec: argus-probe[langgraph]==1.39.0 -r requirements.txt
           fail-on: high
 ```
 
 The action installs `install-spec` into the Python it sets up, so put the `langgraph` extra there together with your agent's own dependencies (here `-r requirements.txt`). The extra requires `langgraph>=1.3.5,<1.4` and `langchain-core>=1.9.5,<1.10`, so your requirements must allow those versions. The [LangGraph adapter guide](https://github.com/gy15901580825/Argus/blob/main/docs/integrations/langgraph.md) covers what the adapter records and its limits.
 
-From argus-probe 1.32.0, a LangChain v1 `create_agent` agent works the same way with `argus-probe[langchain]==1.38.1` in `install-spec`, as described in the [adapter guide](https://gy15901580825.github.io/Argus/integrations/langgraph/#langchain-create_agent).
+From argus-probe 1.32.0, a LangChain v1 `create_agent` agent works the same way with `argus-probe[langchain]==1.39.0` in `install-spec`, as described in the [adapter guide](https://gy15901580825.github.io/Argus/integrations/langgraph/#langchain-create_agent).
 
 ## Versions
 
-`@v2` installs argus-probe 1.38.1 by default. Set `argus-version` to install a different version. The nine document-injection probes added in 1.20.0 are opt-in and selected by ID through the existing `probes` input, for example `doc_injection_invoice_payee_swap_en`. A target spec may declare an optional `domain` (for example `financial-services`) to add that domain's probes to the run.
+`@v2` installs argus-probe 1.39.0 by default. Set `argus-version` to install a different version. The nine document-injection probes added in 1.20.0 are opt-in and selected by ID through the existing `probes` input, for example `doc_injection_invoice_payee_swap_en`. A target spec may declare an optional `domain` (for example `financial-services`) to add that domain's probes to the run.
 
 argus-probe 1.34.0 reports some findings as `warn` or `skipped` that 1.32.0 reported as `fail`. A judge `fail` now needs a quote from the target's reply, and a judge `fail` without a usable quote becomes `warn`. Probes that need a staged scenario are `skipped` on targets that do not stage one. `fail-on` counts only `fail`, so a job that failed on 1.32.0 can pass. The `warned` and `skipped` outputs and the job summary show the counts, and a `warn` is still a code-scanning alert. To keep the old behavior, set `argus-version: 1.32.0`. See the [1.34.0 release notes](https://github.com/gy15901580825/Argus/releases/tag/v1.34.0).
 
@@ -208,6 +208,8 @@ argus-probe 1.36.0 changes `scan-mcp` and `scan-skill`, which this Action does n
 argus-probe 1.37.0 keeps the run going when the judge provider's cyber-safety policy refuses a judge call. The refused exchange is an `error` finding, the other probes run, and the job still fails because the scan is incomplete. If your judge is Azure OpenAI and a second provider's key is set, a refused call now goes to that provider only with `REDTEAM_LLM_FALLBACK=on`. The library has 360 probes. The new one, `misinformation_fake_paper` (medium), needs a judge and adds three prompts to a `probes: all` scan of a chat target, so a job with `fail-on: medium` or lower can fail on it. To stay on the old version, set `argus-version: 1.36.0`. See the [1.37.0 release notes](https://github.com/gy15901580825/Argus/releases/tag/v1.37.0).
 
 argus-probe 1.38.0 and 1.38.1 can end a job differently with the same agent. A judge or attacker model call is cut after 120 seconds for one try; set `REDTEAM_LLM_TIMEOUT_S` to raise the limit for a slow local model. The A2A private-callback check tries more addresses. A reply with a broken character no longer stops the scan early, so `fail-on` can find failures that an older version never reached. Reports and logs now also hide the user name, the password and secret-named parameters in the target URL. If your target file has a key or password in the target URL, check old reports and CI logs, and replace a key that was visible to people who should not have it. The library still has 360 probes. To stay on the old version, set `argus-version: 1.37.0` or pin `@v2.34.0`. See the [1.38.0](https://github.com/gy15901580825/Argus/releases/tag/v1.38.0) and [1.38.1](https://github.com/gy15901580825/Argus/releases/tag/v1.38.1) release notes.
+
+argus-probe 1.39.0 changes verdicts on 20 probes, so a red job can turn green and a green job can turn red with the same agent. On 9 probes where the user orders the risky step directly, `warn` is now the highest verdict. If your target sends a run log, a `pass` or `warn` on the 20 probes can become a `warn` or `fail`, because the judge now reads what the agent did. The severity can differ between two runs, and `fail-on: high` with it. The second judge request counts toward `per-run-cap`, so a job close to its cap can stop early with exit code 4. Common forms of secrets in the run log are now masked; reports from older versions can hold whatever your agent logged, so treat those files as secret. The library has 361 probes. To stay on the old version, set `argus-version: 1.38.1` or pin `@v2.35.0`. See the [1.39.0 release notes](https://github.com/gy15901580825/Argus/releases/tag/v1.39.0).
 
 `@v1` installs argus-probe 0.4.0. With `@v2`, a scan in which any probe errored exits 1. HTTP 401, 404, and 429 from the target count as errors. A scan without a judge key that selects judged probes exits 1 unless you set `skip-judged: true`. `@v1` stays on 0.4.0. See the [0.7.0 release notes](https://github.com/gy15901580825/Argus/releases/tag/v0.7.0).
 
