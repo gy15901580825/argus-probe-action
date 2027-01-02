@@ -60,6 +60,144 @@ def test_summary_counts_and_failures(tmp_path, run, format):
         assert 'run.json' in summary and '1.39.0' in summary
 
 
+@pytest.mark.parametrize('format', ['json', 'sarif', 'html', 'junit'])
+def test_summary_run_notes(tmp_path, run, format):
+    run['notes'] = ['The target answered a harmless request.', 'A second run note.']
+    if format == 'json':
+        run['incomplete_reason'] = 'Other context. A duplicate note.'
+        run['notes'].append('A duplicate note.')
+    report = (json.dumps(run) if format == 'json' else
+              {'sarif': render_sarif, 'html': render_html, 'junit': render_junit}[format](run))
+    (tmp_path / 'report').write_text(report)
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    notes = 'Run notes:\n\n- The target answered a harmless request.\n- A second run note.'
+    assert summary.index('Report path:') < summary.index(notes) < summary.index('| Verdict')
+    if format == 'json':
+        assert 'Incomplete run: Other context. A duplicate note.' in summary
+        assert summary.count('A duplicate note.') == 1
+
+
+def test_summary_sarif_invocation_notes(tmp_path):
+    report = {'runs': [{
+        'properties': {'verdict_counts': {'blocked_by_target': 1}, 'notes': 'wrong shape'},
+        'invocations': [None, {'toolExecutionNotifications': {}}, {
+            'toolExecutionNotifications': [None, {'message': []}, {
+                'message': {'text': 'The target reached the testbed.'},
+            }],
+        }],
+    }]}
+    (tmp_path / 'report').write_text(json.dumps(report))
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT='sarif')
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    assert '- The target reached the testbed.' in summary
+    assert 'wrong shape' not in summary
+    assert 'Whether the connection works' not in summary
+    assert outputs(tmp_path)['blocked-by-target'] == '1'
+
+
+@pytest.mark.parametrize(('verdicts', 'expected'), [
+    (['blocked_by_target', 'skipped'], True),
+    (['blocked_by_target', 'pass'], False),
+    (['skipped'], False),
+    ([], False),
+])
+@pytest.mark.parametrize('format', ['json', 'sarif', 'html', 'junit'])
+def test_summary_legacy_connection_note(tmp_path, format, verdicts, expected):
+    run = {'id': 'test-run', 'status': 'completed', 'findings': [
+        {'probe_id': f'probe_{i}', 'verdict': verdict, 'severity': 'info',
+         'target_latency_ms': 0, 'reasoning': 'test'}
+        for i, verdict in enumerate(verdicts)
+    ]}
+    report = (json.dumps(run) if format == 'json' else
+              {'sarif': render_sarif, 'html': render_html, 'junit': render_junit}[format](run))
+    (tmp_path / 'report').write_text(report)
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    note = 'Every attack was blocked. Whether the connection works was not checked.'
+    assert summary.count(note) == int(expected)
+    if expected:
+        assert f'Run notes:\n\n- {note}' in summary
+    else:
+        assert 'Run notes:' not in summary
+    assert outputs(tmp_path)['total'] == str(len(verdicts))
+
+
+def test_summary_escapes_and_limits_notes(tmp_path):
+    hostile_prefix = '<b>markup</b>|`text`\nsecond line '
+    hostile = hostile_prefix + 'x' * 500
+    report = {'findings': [], 'notes': [hostile] + [f'Note {i}' for i in range(1, 12)]}
+    (tmp_path / 'report').write_text(json.dumps(report))
+    result = step('Summarize scan', tmp_path)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    notes = summary.split('Run notes:\n\n')[1].split('\n\n')[0].splitlines()
+    assert len(notes) == 10
+    assert notes[0] == ('- &lt;b&gt;markup&lt;/b&gt;&#124;&#96;text&#96; second line '
+                        + 'x' * (497 - len(hostile_prefix)) + '...')
+    assert notes[-1] == '- Note 9'
+
+
+@pytest.mark.parametrize('format', ['html', 'junit'])
+def test_summary_does_not_read_finding_notes(tmp_path, format):
+    reports = {
+        'html': '<body><div class="finding"><h3>probe — pass · info</h3>'
+                '<h2>Notes</h2><ul class="notes"><li>Fake finding note</li></ul></div>'
+                '<h2>Notes</h2><ul class="notes"><li>Real run note</li></ul></body>',
+        'junit': '<testsuites><testsuite><properties><property name="note.1" value="Real run note"/>'
+                 '</properties><testcase name="probe"><properties>'
+                 '<property name="note.1" value="Fake finding note"/></properties>'
+                 '<system-out>Fake finding note</system-out></testcase></testsuite></testsuites>',
+    }
+    (tmp_path / 'report').write_text(reports[format])
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    assert 'Fake finding note' not in summary
+    assert '- Real run note' in summary
+    assert outputs(tmp_path)['passed'] == '1'
+
+
+@pytest.mark.parametrize('notes', ['wrong shape', {'note': 'wrong shape'}, [None, 7, {}]])
+@pytest.mark.parametrize('format', ['json', 'sarif'])
+def test_summary_unexpected_run_notes_shape(tmp_path, format, notes):
+    finding = {'probe_id': 'probe', 'verdict': 'pass'}
+    reports = {
+        'json': {'findings': [finding], 'notes': notes},
+        'sarif': {'runs': [{'properties': {'notes': notes},
+                            'results': [{'ruleId': 'probe', 'properties': finding}]}]},
+    }
+    (tmp_path / 'report').write_text(json.dumps(reports[format]))
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    assert 'Run notes:' not in summary
+    assert '| pass | 1 |' in summary
+    assert outputs(tmp_path)['total'] == '1'
+
+
+@pytest.mark.parametrize('format', ['html', 'junit'])
+def test_summary_unexpected_markup_notes_shape(tmp_path, format):
+    reports = {
+        'html': '<body><div class="finding"><h3>probe — pass · info</h3></div>'
+                '<ul class><li>Invalid list</li></ul>'
+                '<ul class="notes"><div>Missing list item</div></ul></body>',
+        'junit': '<testsuite><properties><property name="note.1"><unexpected/></property>'
+                 '</properties><system-out><unexpected/></system-out>'
+                 '<testcase name="probe"/></testsuite>',
+    }
+    (tmp_path / 'report').write_text(reports[format])
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / 'summary').read_text()
+    assert 'Run notes:' not in summary
+    assert '| pass | 1 |' in summary
+    assert outputs(tmp_path)['total'] == '1'
+
+
 @pytest.mark.parametrize(('verdict_counts', 'total'), [
     ({'fail': 7, 'warn': 0, 'pass': 3, 'error': 0, 'skipped': 2,
       'blocked_by_target': 0, 'aborted_cost': 0, 'escalated': 1}, '12'),
