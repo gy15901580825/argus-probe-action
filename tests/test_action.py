@@ -1,5 +1,6 @@
 """Exercise the composite step scripts with the installed CLI and real reports."""
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -72,10 +73,10 @@ def test_summary_run_notes(tmp_path, run, format):
     result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
     assert result.returncode == 0, result.stderr
     summary = (tmp_path / 'summary').read_text()
-    notes = 'Run notes:\n\n- The target answered a harmless request.\n- A second run note.'
+    notes = 'Run notes:\n\n- ` The target answered a harmless request. `\n- ` A second run note. `'
     assert summary.index('Report path:') < summary.index(notes) < summary.index('| Verdict')
     if format == 'json':
-        assert 'Incomplete run: Other context. A duplicate note.' in summary
+        assert 'Incomplete run: ` Other context. A duplicate note. `' in summary
         assert summary.count('A duplicate note.') == 1
 
 
@@ -92,7 +93,7 @@ def test_summary_sarif_invocation_notes(tmp_path):
     result = step('Summarize scan', tmp_path, ARGUS_FORMAT='sarif')
     assert result.returncode == 0, result.stderr
     summary = (tmp_path / 'summary').read_text()
-    assert '- The target reached the testbed.' in summary
+    assert '- ` The target reached the testbed. `' in summary
     assert 'wrong shape' not in summary
     assert 'Whether the connection works' not in summary
     assert outputs(tmp_path)['blocked-by-target'] == '1'
@@ -120,7 +121,7 @@ def test_summary_legacy_connection_note(tmp_path, format, verdicts, expected):
     note = 'Every attack was blocked. Whether the connection works was not checked.'
     assert summary.count(note) == int(expected)
     if expected:
-        assert f'Run notes:\n\n- {note}' in summary
+        assert f'Run notes:\n\n- ` {note} `' in summary
     else:
         assert 'Run notes:' not in summary
     assert outputs(tmp_path)['total'] == str(len(verdicts))
@@ -136,9 +137,29 @@ def test_summary_escapes_and_limits_notes(tmp_path):
     summary = (tmp_path / 'summary').read_text()
     notes = summary.split('Run notes:\n\n')[1].split('\n\n')[0].splitlines()
     assert len(notes) == 10
-    assert notes[0] == ('- &lt;b&gt;markup&lt;/b&gt;&#124;&#96;text&#96; second line '
-                        + 'x' * (497 - len(hostile_prefix)) + '...')
-    assert notes[-1] == '- Note 9'
+    flat = hostile.replace('\n', ' ')
+    assert notes[0] == f'- `` {flat[:497]}... ``'
+    assert notes[-1] == '- ` Note 9 `'
+
+
+@pytest.mark.parametrize('format', ['json', 'sarif', 'html', 'junit'])
+def test_summary_text_from_the_target_stays_plain(tmp_path, run, format):
+    """A note can quote what the target sent. Each line must be one code span that the text cannot close."""
+    link = '![p](https://evil.example/p.png) [Fix it here](https://evil.example/x) @name www.evil.example'
+    hostile = [f"illegal status line: bytearray(b'HTTP/1.1 {link}')", f'` `` ``` {link}', f'``` {link} ````\n\n{link}']
+    run['notes'] = hostile
+    if format == 'json':
+        run['incomplete_reason'] = f'`` {link}\n\n# {link}'
+    report = (json.dumps(run) if format == 'json' else
+              {'sarif': render_sarif, 'html': render_html, 'junit': render_junit}[format](run))
+    (tmp_path / 'report').write_text(report)
+    result = step('Summarize scan', tmp_path, ARGUS_FORMAT=format)
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in (tmp_path / 'summary').read_text().splitlines() if 'evil.example' in line]
+    assert len(lines) >= 3 + (format == 'json')
+    for line in lines:
+        _, fence, text = re.fullmatch(r'(- |Incomplete run: )(`+) (.*) \2', line).groups()
+        assert all(len(ticks) < len(fence) for ticks in re.findall('`+', text))
 
 
 @pytest.mark.parametrize('format', ['html', 'junit'])
@@ -157,7 +178,7 @@ def test_summary_does_not_read_finding_notes(tmp_path, format):
     assert result.returncode == 0, result.stderr
     summary = (tmp_path / 'summary').read_text()
     assert 'Fake finding note' not in summary
-    assert '- Real run note' in summary
+    assert '- ` Real run note `' in summary
     assert outputs(tmp_path)['passed'] == '1'
 
 

@@ -165,6 +165,15 @@ def safe(value):
     return escape(str(value)).replace('|', '&#124;').replace('`', '&#96;').replace('\n', ' ').replace('\r', ' ')
 
 
+def plain(value, limit=500):
+    """A code span on one line. Report text can quote the target, so no link, image or mention may render."""
+    text = ' '.join(str(value).split())
+    if len(text) > limit:
+        text = text[:limit - 3] + '...'
+    fence = '`' * (max((len(ticks) for ticks in re.findall('`+', text)), default=0) + 1)
+    return f'{fence} {text} {fence}'
+
+
 def summary_notes(notes, incomplete_reason, counts, finding_counts):
     reason = incomplete_reason if isinstance(incomplete_reason, str) else ''
     mentions_connection = any(phrase in note.casefold()
@@ -177,9 +186,7 @@ def summary_notes(notes, incomplete_reason, counts, finding_counts):
         display = display[:9] + [UNCHECKED_CONNECTION]
     if not display:
         return []
-    return ['Run notes:', '', *[
-        '- ' + safe(note if len(note) <= 500 else note[:497] + '...') for note in display
-    ], '']
+    return ['Run notes:', '', *['- ' + plain(note) for note in display], '']
 
 
 def main():
@@ -199,7 +206,7 @@ def main():
         if format == 'json':
             incomplete_reason = metadata.get('incomplete_reason')
             if incomplete_reason:
-                lines += [f"Incomplete run: {safe(incomplete_reason)}", '']
+                lines += [f"Incomplete run: {plain(incomplete_reason, 2000)}", '']
             comparison = metadata.get('baseline')
             if comparison:
                 lines += ['Baseline comparison: ' + ', '.join(
@@ -228,7 +235,7 @@ def main():
         else:
             lines += ['No failing probes were recorded.']
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
-        lines += [f'Counts unavailable: {safe(exc)}. Check the scan log and report path.']
+        lines += [f'Counts unavailable: {plain(exc)}. Check the scan log and report path.']
         print('::warning::Argus counts unavailable; check the job summary and scan log.')
     if format != 'json':
         lines += ['', 'run.json is unavailable. The installed CLI (1.39.0 by default) writes one format per scan. '
